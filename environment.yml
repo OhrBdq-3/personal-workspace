@@ -1,0 +1,9 @@
+name: workspace
+channels:
+  - defaults
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - pywebview>=5.4,<7
+      - pyinstaller>=6.10,<7
