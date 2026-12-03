@@ -1408,6 +1408,7 @@ function sum(from,to,now=Date.now(),overtime=false){const w=clock(),a=+from,b=+t
  const span=x=>{const start=Math.max(parse(x.start),a),end=Math.min(parse(x.end),b,now);if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return 0;return overtime?overtimeSpan(x,start,end):end-start;};
  return w.sessions.reduce((n,x)=>n+span(x),0)+(w.state==='working'?span({start:w.activeSince,end:stamp(now),shift:w.shift}):0);
 }
+window.weeklyWorkMinutes=(from,to)=>Math.floor(sum(from,to)/60000);
 function hms(ms){let n=Math.max(0,Math.floor(ms/1000));return [Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(v=>String(v).padStart(2,'0')).join(':')}
 function human(ms){let m=Math.floor(Math.max(0,ms)/60000);return m<60?m+'分钟':Math.floor(m/60)+'小时'+(m%60?' '+m%60+'分':'')}
 function localInput(x){const d=new Date(x);return iso(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')+':'+String(d.getSeconds()).padStart(2,'0')}
@@ -1417,18 +1418,25 @@ function isLunchTime(w,now=Date.now()){
  const sh=w.state!=='off'&&w.shift?w.shift:makeShift(iso(new Date(now)));
  return now>=at(sh.date,sh.lunch)&&now<at(sh.date,sh.resume);
 }
-function advanceLunch(w,now){if(w.state==='off'||w.state==='paused'||!w.shift)return false;
- const a=at(w.shift.date,w.shift.lunch),b=at(w.shift.date,w.shift.resume);let changed=false;
- if(w.state==='working'&&now>=a&&parse(w.activeSince)<b){finish(w,Math.max(a,parse(w.activeSince)));w.state='lunch';changed=true;}
- if(w.state==='lunch'&&now>=b){w.state='working';w.activeSince=stamp(b);changed=true;}
- return changed;
+function includeLegacyLunch(w){
+ if(w.includesLunch)return false;
+ const ordered=[...w.sessions].sort((a,b)=>parse(a.start)-parse(b.start));
+ if(w.state==='working')ordered.push({start:w.activeSince,shift:w.shift});
+ for(let i=1;i<ordered.length;i++){
+  const previous=ordered[i-1],next=ordered[i],sh=previous.shift;
+  if(valid(sh)&&sh.date===next.shift?.date&&parse(previous.end)===at(sh.date,sh.lunch)&&parse(next.start)===at(sh.date,sh.resume))
+   previous.end=next.start;
+ }
+ if(w.state==='lunch'){w.state='working';w.activeSince=stamp(at(w.shift.date,w.shift.lunch));}
+ w.includesLunch=true;
+ return true;
 }
 function reconcile(now=Date.now()){
  const w=clock(),before=structuredClone(w),d=new Date(now),date=iso(d),s=schedule();let changed=false;
  if(w.state==='off'&&w.closedDate!==date&&(!s.weekdays||![0,6].includes(d.getDay()))&&now>=at(date,s.start)&&now<at(date,s.end)){
   const lastEnd=w.sessions.reduce((n,x)=>Math.max(n,parse(x.end)||0),0);const start=Math.max(at(date,s.start),lastEnd);if(start<=now){begin(w,start,makeShift(date,s));changed=true;}
  }
- if(advanceLunch(w,now))changed=true;
+ if(includeLegacyLunch(w))changed=true;
  if(changed&&save()===false){w.persistencePending=true;}
  else if(changed){delete w.persistencePending;}
  return true;
@@ -1437,12 +1445,12 @@ function populateSettings(){const s=schedule();if(settingsRef===s)return;setting
 function refresh(force=false){
  populateSettings();const w=clock(),now=Date.now(),d=new Date(now),start=dayStart(d),next=shift(start,1),week=shift(start,-((d.getDay()+6)%7)),month=new Date(d.getFullYear(),d.getMonth(),1);
  const overtime=w.state==='working'&&w.shift&&(w.shift.allOvertime||now>=at(w.shift.date,w.shift.end));
- const lunchLock=isLunchTime(w,now), displayState=lunchLock&&w.state!=='off'?'lunch':w.state;
+ const lunchLock=isLunchTime(w,now), displayState=lunchLock&&w.state==='working'?'lunch':w.state;
  $('workClock').dataset.state=displayState==='lunch'?'lunch':overtime?'overtime':displayState;
  $('clockState').textContent={off:w.closedDate===iso(d)?'已下班':lunchLock?'午休中':'未上班',working:overtime?'加班中':'工作中',paused:'已暂停',lunch:'午休中'}[displayState];$('clockReadoutState').textContent=$('clockState').textContent;
- $('clockStart').hidden=w.state!=='off'||lunchLock;$('clockStart').disabled=lunchLock;$('clockPause').hidden=lunchLock||!['working','paused'].includes(w.state);$('clockPause').disabled=lunchLock;$('clockEnd').hidden=w.state==='off';$('clockPause').querySelector('span').textContent=w.state==='paused'?'继续':'暂停';$('clockPause').querySelector('path').setAttribute('d',w.state==='paused'?'M8 5v14l11-7z':'M9 5v14M15 5v14');
+ $('clockStart').hidden=w.state!=='off';$('clockStart').disabled=false;$('clockPause').hidden=!['working','paused'].includes(w.state);$('clockPause').disabled=false;$('clockEnd').hidden=w.state==='off';$('clockPause').querySelector('span').textContent=w.state==='paused'?'继续':'暂停';$('clockPause').querySelector('path').setAttribute('d',w.state==='paused'?'M8 5v14l11-7z':'M9 5v14M15 5v14');
  const worked=sum(start,next,now), plan=schedule(), date=iso(d);
- const target=at(date,plan.end)-at(date,plan.start)-(at(date,plan.resume)-at(date,plan.lunch));
+ const target=at(date,plan.end)-at(date,plan.start);
  const progress=target>0?Math.min(1,worked/target):0;
  const arc=$('workdayArc');
  arc.style.visibility=progress>0?'visible':'hidden';
@@ -1458,8 +1466,8 @@ function refresh(force=false){
 let lastRetry=0;
 function tick(){reconcile();const w=clock();if(w.persistencePending&&Date.now()-lastRetry>=60000){lastRetry=Date.now();delete w.persistencePending;if(save()===false)w.persistencePending=true;}refresh();}
 function commit(change){const before=structuredClone(clock());change(clock());if(save()===false){data.workClock=before;refresh(true);return false;}refresh(true);return true;}
-$('clockStart').onclick=()=>{if(!reconcile()||isLunchTime(clock())||clock().state!=='off')return;const now=Date.now();if(commit(w=>{begin(w,now,makeShift(iso(new Date(now))));advanceLunch(w,now)}))toast('开始工作')};
-$('clockPause').onclick=()=>{if(!reconcile()||isLunchTime(clock()))return;const state=clock().state;if(!['working','paused'].includes(state))return;if(commit(w=>{const now=Date.now();if(state==='working'){finish(w,now);w.state='paused'}else{w.state='working';w.activeSince=stamp(now);advanceLunch(w,now)}}))toast(state==='working'?'已暂停计时':'继续工作')};
+$('clockStart').onclick=()=>{if(!reconcile()||clock().state!=='off')return;const now=Date.now();if(commit(w=>{begin(w,now,makeShift(iso(new Date(now))))}))toast('开始工作')};
+$('clockPause').onclick=()=>{if(!reconcile())return;const state=clock().state;if(!['working','paused'].includes(state))return;if(commit(w=>{const now=Date.now();if(state==='working'){finish(w,now);w.state='paused'}else{w.state='working';w.activeSince=stamp(now)}}))toast(state==='working'?'已暂停计时':'继续工作')};
 $('clockEnd').onclick=()=>{reconcile();if(clock().state==='off')return;if(commit(w=>{finish(w,Date.now());w.state='off';w.closedDate=iso(new Date());w.shift=null}))toast('下班啦，辛苦了')};
 $('schedWeekdays').onclick=()=>{const on=$('schedWeekdays').classList.toggle('on');$('schedWeekdays').setAttribute('aria-checked',String(on));};
 $('schedSave').onclick=()=>{const s={start:$('schedStart').value,end:$('schedEnd').value,lunch:$('schedLunch').value,resume:$('schedResume').value,weekdays:$('schedWeekdays').classList.contains('on')};if(!valid(s)){toast('请按上班、午休开始、午休结束、下班的顺序设置时间');return;}const before=schedule();data.workSchedule=s;if(save()===false){data.workSchedule=before;return;}populateSettings();tick();toast('作息已保存')};
@@ -1477,18 +1485,17 @@ function repairToday(){
  const ended=w.state==='off'&&w.closedDate===date;
  const priorStart=Math.min(...todaySessions.map(x=>parse(x.start)),w.state==='working'?parse(w.activeSince):Infinity);
  const proposedStart=Math.min(now,Number.isFinite(priorStart)?Math.min(priorStart,a0):a0);
- modal('修正今日工时',`<div class="clock-editor"><div class="form-group"><label for="repairStart">实际上班时间</label><input class="field" type="time" step="1" id="repairStart" value="${esc(localInput(proposedStart).split('T')[1])}"></div><div class="form-group"><label for="repairEnd">实际下班时间（留空表示继续计时）</label><input class="field" type="time" step="1" id="repairEnd" value="${ended&&lastEnd?esc(localInput(lastEnd).split('T')[1]):''}"></div><p style="font-size:12px;color:var(--muted);line-height:1.6">替换今日工时，自动扣除午休。其他日期及工作事项不受影响；如有额外休息，请在工时记录中调整。</p></div>`,()=>{
+ modal('修正今日工时',`<div class="clock-editor"><div class="form-group"><label for="repairStart">实际上班时间</label><input class="field" type="time" step="1" id="repairStart" value="${esc(localInput(proposedStart).split('T')[1])}"></div><div class="form-group"><label for="repairEnd">实际下班时间（留空表示继续计时）</label><input class="field" type="time" step="1" id="repairEnd" value="${ended&&lastEnd?esc(localInput(lastEnd).split('T')[1]):''}"></div><p style="font-size:12px;color:var(--muted);line-height:1.6">按实际起止时间计算，含午休。</p></div>`,()=>{
   const t=$('repairStart').value,e=$('repairEnd').value,n=Date.now(),start=parse(date+'T'+t),end=e?parse(date+'T'+e):n;
   if(!Number.isFinite(start)||!Number.isFinite(end)||start>end||end>n){toast('请核对实际起止时间');return;}
-  const lunch=at(date,sh.lunch),resume=at(date,sh.resume),old=clock();
+  const old=clock();
   if((old.state!=='off'&&old.shift?.date!==date)||old.sessions.some(x=>parse(x.start)<day0&&parse(x.end)>day0)){toast('存在跨日工时，请先调整跨日记录');return;}
   if(!confirm('确定按实际起止时间重新计算今日工时？'))return;
-  const chunks=[[start,Math.min(end,lunch)],[Math.max(start,resume),end]].filter(([a,b])=>b>a);
   if(commit(v=>{
-   v.sessions=v.sessions.filter(x=>!(parse(x.start)<day1&&parse(x.end)>day0));v.activeSince=null;v.shift={...sh};
-   const active=!e&&!(n>=lunch&&n<resume);
-   for(const [a,b] of chunks){if(active&&b===end){v.activeSince=stamp(a);continue;}v.sessions.push({id:globalThis.crypto?.randomUUID?.()||String(a)+'-repair',start:stamp(a),end:stamp(b),shift:{...sh}});}
-   if(e){v.state='off';v.closedDate=date;v.shift=null;}else{v.closedDate='';v.state=active?'working':'lunch';if(active&&!v.activeSince)v.activeSince=stamp(n);}
+   v.sessions=v.sessions.filter(x=>!(parse(x.start)<day1&&parse(x.end)>day0));
+   begin(v,start,sh);
+   v.closedDate='';
+   if(e){finish(v,end);v.state='off';v.closedDate=date;v.shift=null;}
   })){closeModal();toast('今日工时已修正');}
  });
  $('modalSave').textContent='保存';
@@ -1520,4 +1527,5 @@ languageSelect.onchange=()=>{
 };
 if(location.hash==='#settings')go('settings');
 </script>
+<script src="model.js"></script>
 </body></html>

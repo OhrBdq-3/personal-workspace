@@ -7,3 +7,4 @@ dependencies:
   - pip:
       - pywebview>=5.4,<7
       - pyinstaller>=6.10,<7
+      - requests>=2.32,<3

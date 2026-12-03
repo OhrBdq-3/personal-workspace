@@ -20,8 +20,9 @@ ICON = BASE / 'assets' / 'workspace.ico'
 DATA_DIR = Path(os.environ.get('LOCALAPPDATA', str(Path.home() / '.local' / 'share'))) / 'Workspace'
 MAX_BODY = 128 * 1024 * 1024
 from interface_language import english_page
+from llm_client import ModelClient, ModelError
 
-PREFS = {'pw-language': {'zh', 'en'}, 'pw-theme': {'light', 'dark'}, 'pw-compact-tasks': {'0', '1'}}
+PREFS = {'pw-ai-enabled': {'0', '1'}, 'pw-language': {'zh', 'en'}, 'pw-theme': {'light', 'dark'}, 'pw-compact-tasks': {'0', '1'}}
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -93,6 +94,7 @@ class LocalServer(ThreadingHTTPServer):
     daemon_threads=True
     def __init__(self, store, chrome=None):
         self.store=store
+        self.model=ModelClient(store)
         self.chrome=chrome
         self.prefix='/'+secrets.token_urlsafe(32)+'/'
         super().__init__(('127.0.0.1',0),Handler)
@@ -111,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('Host')!=f'127.0.0.1:{s.server_port}' or not self.path.startswith(s.prefix):
             return self.reply(404,b'Not found','text/plain')
         path=self.path[len(s.prefix):]
+        if not post and path=='model.js':
+            return self.reply(200,(UI/'model.js').read_bytes(),'application/javascript; charset=utf-8')
         if not post and path=='index.html':
             page = (UI/'index.html').read_text(encoding='utf-8')
             with s.store.connect() as db:
@@ -121,20 +125,31 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get('X-Workspace-Client')!='desktop-v1' or self.headers.get('Origin') not in (None,s.origin):
             return self.reply(403,b'{}')
         try:
+            if path.startswith('api/model/'):
+                with s.store.connect() as db:
+                    enabled = db.execute("SELECT value FROM preferences WHERE key='pw-ai-enabled'").fetchone()
+                if enabled != ('1',):
+                    return self.reply(403,b'{"error":"AI features are off"}')
             if post:
                 n=int(self.headers.get('Content-Length','0'))
                 if n<=0 or n>MAX_BODY: return self.reply(413,b'{}')
                 val=json.loads(self.rfile.read(n))
                 if path=='api/save': result=s.store.save(val)
+                elif path=='api/model/config': result=s.model.save(val)
+                elif path=='api/model/template': result=s.model.save_template(val)
+                elif path=='api/model/chat': result=s.model.chat(val)
                 elif path=='api/preference':
                     result=s.store.preference(val)
                     if s.chrome and val['key']=='pw-theme':
                         s.chrome.set_theme(val['value'])
                 else: return self.reply(404,b'{}')
+            elif path=='api/model/template': result=s.model.template()
+            elif path=='api/model/config': result=s.model.config()
             elif path=='api/state': result=s.store.state()
             elif path=='api/backups': result=s.store.backups()
             else: return self.reply(404,b'{}')
             self.reply(200,encode(result).encode('utf-8'))
+        except ModelError as exc: self.reply(400,encode({"error":str(exc)}).encode())
         except (ValueError,KeyError,TypeError): self.reply(400,b'{"error":"invalid data"}')
         except Exception:
             traceback.print_exc();self.reply(500,b'{"error":"database operation failed"}')

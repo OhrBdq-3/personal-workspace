@@ -291,7 +291,7 @@ COPY = {
     '暂无工时记录': 'No time entries',
     '实际上班时间': 'Actual clock-in',
     '实际下班时间（留空表示继续计时）': 'Actual clock-out (leave blank to continue timing)',
-    '替换今日工时，自动扣除午休。其他日期及工作事项不受影响；如有额外休息，请在工时记录中调整。': 'Recalculate today’s hours excluding lunch. Adjust other breaks in Time entries.',
+    '按实际起止时间计算，含午休。': 'Recalculate today’s hours including lunch. Adjust other breaks in Time entries.',
     '请核对实际起止时间': 'Check the start and end times',
     '存在跨日工时，请先调整跨日记录': 'Adjust overnight entries first',
     '确定按实际起止时间重新计算今日工时': 'Recalculate today’s hours using these times',

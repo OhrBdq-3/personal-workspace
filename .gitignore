@@ -17,3 +17,5 @@
 !/assets/workspace.png
 
 !/interface_language.py
+!/llm_client.py
+!/ui/model.js
